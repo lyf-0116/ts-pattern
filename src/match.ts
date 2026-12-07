@@ -3,6 +3,8 @@ import { Match } from './types/Match';
 import * as symbols from './internals/symbols';
 import { matchPattern } from './internals/helpers';
 import { NonExhaustiveError } from './errors';
+import { createDiagnosticCollector, MatchTrace } from './internals/diagnostics';
+import type { BranchTrace, MatchMismatch } from './internals/diagnostics';
 
 type MatchState<output> =
   | { matched: true; value: output }
@@ -45,7 +47,11 @@ export function match<const input, output = symbols.unset>(
  * can be found in src/types/Match.ts.
  */
 class MatchExpression<input, output> {
-  constructor(private input: input, private state: MatchState<output>) {}
+  constructor(
+    private input: input,
+    private state: MatchState<output>,
+    private trace: MatchTrace = new MatchTrace()
+  ) {}
 
   with(...args: any[]): MatchExpression<input, output> {
     if (this.state.matched) return this;
@@ -71,9 +77,55 @@ class MatchExpression<input, output> {
       selected[key] = value;
     };
 
-    const matched =
-      patterns.some((pattern) => matchPattern(pattern, this.input, select)) &&
-      (predicate ? Boolean(predicate(this.input)) : true);
+    const branchTrace: BranchTrace = {
+      index: this.trace.branches.length,
+      kind: 'with',
+      patterns,
+      patternAttempts: [],
+      matched: false,
+    };
+    const trace = new MatchTrace([...this.trace.branches, branchTrace]);
+
+    let patternMatched = false;
+    for (let patternIndex = 0; patternIndex < patterns.length; patternIndex++) {
+      const pattern = patterns[patternIndex];
+      const mismatches: MatchMismatch[] = [];
+      const attempt = {
+        index: patternIndex,
+        pattern,
+        matched: false,
+        mismatches,
+      };
+      branchTrace.patternAttempts.push(attempt);
+
+      const diagnostic = createDiagnosticCollector(mismatches);
+      const candidateMatched = matchPattern(
+        pattern,
+        this.input,
+        select,
+        diagnostic
+      );
+      attempt.matched = candidateMatched;
+
+      if (candidateMatched) {
+        patternMatched = true;
+        break;
+      }
+    }
+
+    let guardPassed = true;
+    if (patternMatched && predicate) {
+      guardPassed = Boolean(predicate(this.input));
+      branchTrace.guard = { called: true, passed: guardPassed };
+    }
+
+    const matched = patternMatched && guardPassed;
+    branchTrace.matched = matched;
+    branchTrace.rejectedBy = !patternMatched
+      ? 'pattern'
+      : predicate && !guardPassed
+      ? 'guard'
+      : undefined;
 
     const selections = hasSelections
       ? symbols.anonymousSelectKey in selected
@@ -88,7 +140,7 @@ class MatchExpression<input, output> {
         }
       : unmatched;
 
-    return new MatchExpression(this.input, state);
+    return new MatchExpression(this.input, state, trace);
   }
 
   when(
@@ -98,12 +150,23 @@ class MatchExpression<input, output> {
     if (this.state.matched) return this;
 
     const matched = Boolean(predicate(this.input));
+    const branchTrace: BranchTrace = {
+      index: this.trace.branches.length,
+      kind: 'when',
+      patterns: [],
+      patternAttempts: [],
+      matched,
+      rejectedBy: matched ? undefined : 'predicate',
+      guard: { called: true, passed: matched },
+    };
+    const trace = new MatchTrace([...this.trace.branches, branchTrace]);
 
     return new MatchExpression<input, output>(
       this.input,
       matched
         ? { matched: true, value: handler(this.input, this.input) }
-        : unmatched
+        : unmatched,
+      trace
     );
   }
 
@@ -114,7 +177,7 @@ class MatchExpression<input, output> {
 
   exhaustive(unexpectedValueHandler = defaultCatcher): output {
     if (this.state.matched) return this.state.value;
-    return unexpectedValueHandler(this.input);
+    return unexpectedValueHandler(this.input, this.trace);
   }
 
   run(): output {
@@ -130,6 +193,6 @@ class MatchExpression<input, output> {
   }
 }
 
-function defaultCatcher(input: unknown): never {
-  throw new NonExhaustiveError(input);
+function defaultCatcher(input: unknown, trace?: MatchTrace): never {
+  throw new NonExhaustiveError(input, trace);
 }

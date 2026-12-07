@@ -1,4 +1,5 @@
 import type * as symbols from '../internals/symbols';
+import type { DiagnosticCollector } from '../internals/diagnostics';
 import { MergeUnion, Primitives, WithDefault } from './helpers';
 import { None, Some, SelectionType } from './FindSelected';
 import { matcher } from '../patterns';
@@ -35,7 +36,7 @@ export type MatcherProtocol<
   // it has been fully matched by this pattern
   excluded
 > = {
-  match: <I>(value: I | input) => MatchResult;
+  match: <I>(value: I | input, context?: DiagnosticCollector) => MatchResult;
   getSelectionKeys?: () => string[];
   matcherType?: matcherType;
 };

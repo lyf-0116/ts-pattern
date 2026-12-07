@@ -6,6 +6,7 @@
  */
 
 import { matchPattern, getSelectionKeys, flatMap } from './internals/helpers';
+import type { DiagnosticCollector } from './internals/diagnostics';
 import * as symbols from './internals/symbols';
 import { matcher } from './internals/symbols';
 import { isMatching } from './is-matching';
@@ -193,7 +194,10 @@ export function optional<
   return chainable({
     [matcher]() {
       return {
-        match: <UnknownInput>(value: UnknownInput | input) => {
+        match: <UnknownInput>(
+          value: UnknownInput | input,
+          context?: DiagnosticCollector
+        ) => {
           let selections: Record<string, unknown[]> = {};
           const selector = (key: string, value: any) => {
             selections[key] = value;
@@ -204,7 +208,7 @@ export function optional<
             );
             return { matched: true, selections };
           }
-          const matched = matchPattern(pattern, value, selector);
+          const matched = matchPattern(pattern, value, selector, context);
           return { matched, selections };
         },
         getSelectionKeys: () => getSelectionKeys(pattern),
@@ -249,7 +253,7 @@ export function array(
   return arrayChainable({
     [matcher]() {
       return {
-        match: (value: any) => {
+        match: (value: any, context?: DiagnosticCollector) => {
           if (!Array.isArray(value)) return { matched: false };
 
           if (args.length === 0) return { matched: true };
@@ -271,7 +275,7 @@ export function array(
           let matched = true;
           const length = value.length;
           for (let i = 0; i < length; i++) {
-            if (!matchPattern(pattern, value[i], selector)) {
+            if (!matchPattern(pattern, value[i], selector, context?.child(i))) {
               matched = false;
               break;
             }
@@ -308,7 +312,10 @@ export function set<
   return chainable({
     [matcher]() {
       return {
-        match: <UnknownInput>(value: UnknownInput | input) => {
+        match: <UnknownInput>(
+          value: UnknownInput | input,
+          context?: DiagnosticCollector
+        ) => {
           if (!(value instanceof Set)) return { matched: false };
 
           let selections: Record<string, unknown[]> = {};
@@ -325,8 +332,9 @@ export function set<
 
           const pattern = args[0];
 
+          let elementIndex = 0;
           const matched = setEvery(value, (v) =>
-            matchPattern(pattern, v, selector)
+            matchPattern(pattern, v, selector, context?.child(elementIndex++))
           );
 
           return { matched, selections };
@@ -374,7 +382,10 @@ export function map<
   return chainable({
     [matcher]() {
       return {
-        match: <UnknownInput>(value: UnknownInput | input) => {
+        match: <UnknownInput>(
+          value: UnknownInput | input,
+          context?: DiagnosticCollector
+        ) => {
           if (!(value instanceof Map)) return { matched: false };
 
           let selections: Record<string, unknown[]> = {};
@@ -396,8 +407,19 @@ export function map<
           const [patternKey, patternValue] = args;
 
           const matched = mapEvery(value, (v, k) => {
-            const keyMatch = matchPattern(patternKey, k, selector);
-            const valueMatch = matchPattern(patternValue, v, selector);
+            const entryContext = context?.child(String(k));
+            const keyMatch = matchPattern(
+              patternKey,
+              k,
+              selector,
+              entryContext
+            );
+            const valueMatch = matchPattern(
+              patternValue,
+              v,
+              selector,
+              entryContext
+            );
             return keyMatch && valueMatch;
           });
 
@@ -453,7 +475,7 @@ export function record(
   return chainable({
     [matcher]() {
       return {
-        match: (value: unknown) => {
+        match: (value: unknown, context?: DiagnosticCollector) => {
           if (
             value === null ||
             typeof value !== 'object' ||
@@ -485,11 +507,21 @@ export function record(
                 : null;
 
             const keyMatch =
-              matchPattern(patternKey, k, selector) ||
+              matchPattern(patternKey, k, selector, context?.child(k)) ||
               (coercedKey !== null &&
-                matchPattern(patternKey, coercedKey, selector));
+                matchPattern(
+                  patternKey,
+                  coercedKey,
+                  selector,
+                  context?.child(k)
+                ));
 
-            const valueMatch = matchPattern(patternValue, v, selector);
+            const valueMatch = matchPattern(
+              patternValue,
+              v,
+              selector,
+              context?.child(k)
+            );
 
             return keyMatch && valueMatch;
           });
@@ -542,13 +574,13 @@ export function intersection<
 >(...patterns: patterns): Chainable<AndP<input, patterns>> {
   return chainable({
     [matcher]: () => ({
-      match: (value) => {
+      match: (value, context?: DiagnosticCollector) => {
         let selections: Record<string, unknown[]> = {};
         const selector = (key: string, value: any) => {
           selections[key] = value;
         };
         const matched = (patterns as readonly UnknownValuePattern[]).every(
-          (p) => matchPattern(p, value, selector)
+          (p) => matchPattern(p, value, selector, context)
         );
         return { matched, selections };
       },
@@ -578,7 +610,10 @@ export function union<
 >(...patterns: patterns): Chainable<OrP<input, patterns>> {
   return chainable({
     [matcher]: () => ({
-      match: <UnknownInput>(value: UnknownInput | input) => {
+      match: <UnknownInput>(
+        value: UnknownInput | input,
+        context?: DiagnosticCollector
+      ) => {
         let selections: Record<string, unknown[]> = {};
         const selector = (key: string, value: any) => {
           selections[key] = value;
@@ -588,7 +623,7 @@ export function union<
           getSelectionKeys
         ).forEach((key) => selector(key, undefined));
         const matched = (patterns as readonly UnknownValuePattern[]).some((p) =>
-          matchPattern(p, value, selector)
+          matchPattern(p, value, selector, context)
         );
         return { matched, selections };
       },
@@ -712,7 +747,7 @@ export function select(
   return chainable({
     [matcher]() {
       return {
-        match: (value) => {
+        match: (value, context?: DiagnosticCollector) => {
           let selections: Record<string, unknown> = {
             [key ?? symbols.anonymousSelectKey]: value,
           };
@@ -720,10 +755,9 @@ export function select(
             selections[key] = value;
           };
           return {
-            matched:
-              !hasPattern
-                ? true
-                : matchPattern(pattern, value, selector),
+            matched: !hasPattern
+              ? true
+              : matchPattern(pattern, value, selector, context),
             selections: selections,
           };
         },
