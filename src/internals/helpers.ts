@@ -36,7 +36,12 @@ export const matchPattern = (
 ): boolean => {
   if (isMatcher(pattern)) {
     const matcher = pattern[symbols.matcher]();
-    const { matched, selections } = matcher.match(value);
+    // An `optional` slot represents a value that may be absent or explicitly
+    // empty. Treat an explicit `null` the same as a missing/`undefined` slot
+    // so legacy configs writing `null` keep entering the optional branch.
+    const matchValue =
+      matcher.matcherType === 'optional' && value === null ? undefined : value;
+    const { matched, selections } = matcher.match(matchValue);
     if (matched && selections) {
       Object.keys(selections).forEach((key) => select(key, selections[key]));
     }
@@ -71,29 +76,13 @@ export const matchPattern = (
           );
         }
 
-        if (value.length < startPatterns.length + endPatterns.length) {
-          return false;
-        }
-
-        const startValues = value.slice(0, startPatterns.length);
-        const endValues =
-          endPatterns.length === 0 ? [] : value.slice(-endPatterns.length);
-        const middleValues = value.slice(
-          startPatterns.length,
-          endPatterns.length === 0 ? Infinity : -endPatterns.length
-        );
-
-        return (
-          startPatterns.every((subPattern, i) =>
-            matchPattern(subPattern, startValues[i], select)
-          ) &&
-          endPatterns.every((subPattern, i) =>
-            matchPattern(subPattern, endValues[i], select)
-          ) &&
-          (variadicPatterns.length === 0
-            ? true
-            : matchPattern(variadicPatterns[0], middleValues, select))
-        );
+        return matchVariadicTuple({
+          value,
+          startPatterns,
+          endPatterns,
+          variadicPattern: variadicPatterns[0],
+          select,
+        });
       }
 
       return pattern.length === value.length
@@ -114,6 +103,116 @@ export const matchPattern = (
   }
 
   return Object.is(value, pattern);
+};
+
+/**
+ * Matches a tuple pattern containing a single variadic segment:
+ *
+ *   [startPatterns..., ...variadicPattern, endPatterns...]
+ *
+ * Fixed patterns in the trailing end segment that are `P.optional(...)`
+ * matchers form an optional suffix (mirroring optional tuple elements in
+ * TypeScript). Such slots may be absent, and each alignment attempt keeps
+ * its selections in a local record so failed alignments don't leak bindings.
+ */
+// @internal
+const matchVariadicTuple = ({
+  value,
+  startPatterns,
+  endPatterns,
+  variadicPattern,
+  select,
+}: {
+  value: any[];
+  startPatterns: any[];
+  endPatterns: any[];
+  variadicPattern: AnyMatcher;
+  select: (key: string, value: unknown) => void;
+}): boolean => {
+  let optionalEndCount = 0;
+  for (let i = endPatterns.length - 1; i >= 0; i--) {
+    if (isOptionalPattern(endPatterns[i])) {
+      optionalEndCount++;
+    } else {
+      break;
+    }
+  }
+  const requiredEndCount = endPatterns.length - optionalEndCount;
+  const startCount = startPatterns.length;
+  const valueLength = value.length;
+
+  const tryAlignment = (presentOptionalEnds: number) => {
+    const endConsumed = requiredEndCount + presentOptionalEnds;
+    if (valueLength < startCount + endConsumed) return null;
+
+    const collected: Record<string, unknown> = {};
+    const collect = (key: string, selectedValue: unknown) => {
+      collected[key] = selectedValue;
+    };
+
+    const startValues = value.slice(0, startCount);
+    const endStart = valueLength - endConsumed;
+    const endValues = endConsumed === 0 ? [] : value.slice(endStart);
+    const middleValues = value.slice(startCount, endStart);
+
+    const startMatched = startPatterns.every((subPattern, i) =>
+      matchPattern(subPattern, startValues[i], collect)
+    );
+    if (!startMatched) return null;
+
+    const requiredEndMatched = endPatterns
+      .slice(0, requiredEndCount)
+      .every((subPattern, i) =>
+        matchPattern(subPattern, endValues[i], collect)
+      );
+    if (!requiredEndMatched) return null;
+
+    const presentOptionalPatterns = endPatterns.slice(
+      requiredEndCount,
+      requiredEndCount + presentOptionalEnds
+    );
+    const presentOptionalMatched = presentOptionalPatterns.every(
+      (subPattern, i) =>
+        matchPattern(subPattern, endValues[requiredEndCount + i], collect)
+    );
+    if (!presentOptionalMatched) return null;
+
+    // Missing trailing optional slots are matched against `undefined`, which
+    // makes the optional matcher register their selection keys as undefined.
+    const absentOptionalPatterns = endPatterns.slice(
+      requiredEndCount + presentOptionalEnds
+    );
+    const absentOptionalMatched = absentOptionalPatterns.every((subPattern) =>
+      matchPattern(subPattern, undefined, collect)
+    );
+    if (!absentOptionalMatched) return null;
+
+    const variadicMatched = matchPattern(
+      variadicPattern,
+      middleValues,
+      collect
+    );
+    if (!variadicMatched) return null;
+
+    return collected;
+  };
+
+  // Prefer the full alignment (every trailing slot present), preserving the
+  // historical slicing and selection behavior, then let optional trailing
+  // slots be absent one by one.
+  for (
+    let presentOptionalEnds = optionalEndCount;
+    presentOptionalEnds >= 0;
+    presentOptionalEnds--
+  ) {
+    const collected = tryAlignment(presentOptionalEnds);
+    if (collected) {
+      Object.keys(collected).forEach((key) => select(key, collected[key]));
+      return true;
+    }
+  }
+
+  return false;
 };
 
 // @internal
