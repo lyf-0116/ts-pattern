@@ -53,33 +53,41 @@ class MatchExpression<input, output> {
     const handler: (selection: unknown, value: input) => output =
       args[args.length - 1];
 
-    const patterns: Pattern<input>[] = [args[0]];
+    let hasSelections = false;
+    let selected: Record<string, unknown> | undefined = undefined;
+    const select = (key: string, value: unknown) => {
+      hasSelections = true;
+      if (selected === undefined) selected = {};
+      selected[key] = value;
+    };
+
     let predicate: ((value: input) => unknown) | undefined = undefined;
+    let matched: boolean;
 
     if (args.length === 3 && typeof args[1] === 'function') {
       // case with guard as second argument
       predicate = args[1];
+      matched = matchPattern(args[0], this.input, select);
     } else if (args.length > 2) {
       // case with several patterns
-      patterns.push(...args.slice(1, args.length - 1));
+      const patterns: Pattern<input>[] = args.slice(0, args.length - 1);
+      matched = patterns.some((pattern) =>
+        matchPattern(pattern, this.input, select)
+      );
+    } else {
+      matched = matchPattern(args[0], this.input, select);
     }
 
-    let hasSelections = false;
-    let selected: Record<string, unknown> = {};
-    const select = (key: string, value: unknown) => {
-      hasSelections = true;
-      selected[key] = value;
-    };
+    if (matched && predicate) {
+      matched = Boolean(predicate(this.input));
+    }
 
-    const matched =
-      patterns.some((pattern) => matchPattern(pattern, this.input, select)) &&
-      (predicate ? Boolean(predicate(this.input)) : true);
-
-    const selections = hasSelections
-      ? symbols.anonymousSelectKey in selected
-        ? selected[symbols.anonymousSelectKey]
-        : selected
-      : this.input;
+    const selections =
+      hasSelections && selected
+        ? symbols.anonymousSelectKey in selected
+          ? selected[symbols.anonymousSelectKey]
+          : selected
+        : this.input;
 
     const state = matched
       ? {
